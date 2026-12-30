@@ -221,10 +221,22 @@ enum SourceFetcher {
         var apps: [SourceApp] = []
         for rawApp in root["apps"] as? [[String: Any]] ?? [] {
             guard let bundleID = rawApp["bundleIdentifier"] as? String,
-                  let latest = latestVersion(of: rawApp) else { continue }
-            let detail = ["website", "url", "homepage", "detailURL"]
-                .compactMap { (rawApp[$0] as? String).flatMap(URL.init(string:)) }
-                .first ?? url
+                  let latest = latestVersion(of: rawApp, base: url) else { continue }
+            // Detail page: explicit website if the source provides
+            // one, otherwise derive the GitHub repo from the IPA
+            // download URL (…/owner/repo/releases/download/…).
+            // Never fall back to the source JSON address.
+            var detail: URL?
+            let parts = latest.downloadURL.pathComponents
+                .filter { $0 != "/" }
+            if latest.downloadURL.host == "github.com", parts.count >= 2 {
+                detail = URL(string:
+                    "https://github.com/\(parts[0])/\(parts[1])")
+            } else {
+                detail = ["website", "url", "homepage", "detailURL"]
+                    .compactMap { (rawApp[$0] as? String).flatMap(URL.init(string:)) }
+                    .first
+            }
             apps.append(SourceApp(
                 bundleID: bundleID,
                 name: rawApp["name"] as? String ?? bundleID,
@@ -238,12 +250,12 @@ enum SourceFetcher {
         return (sourceName, apps)
     }
 
-    private static func latestVersion(of app: [String: Any]) -> SourceVersion? {
+    private static func latestVersion(of app: [String: Any], base: URL) -> SourceVersion? {
         var versions: [SourceVersion] = []
         for raw in app["versions"] as? [[String: Any]] ?? [] {
             guard let version = raw["version"] as? String,
                   VersionCompare.isVersionLike(version),
-                  let download = (raw["downloadURL"] as? String).flatMap(URL.init(string:))
+                  let download = (raw["downloadURL"] as? String).flatMap { URL(string: $0, relativeTo: base)?.absoluteURL }
             else { continue }
             versions.append(SourceVersion(
                 version: version,
@@ -257,7 +269,7 @@ enum SourceFetcher {
         if versions.isEmpty,
            let version = app["version"] as? String,
            VersionCompare.isVersionLike(version),
-           let download = (app["downloadURL"] as? String).flatMap(URL.init(string:)) {
+           let download = (app["downloadURL"] as? String).flatMap { URL(string: $0, relativeTo: base)?.absoluteURL } {
             versions.append(SourceVersion(
                 version: version,
                 build: app["buildVersion"] as? String,
