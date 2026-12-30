@@ -255,7 +255,7 @@ enum SourceFetcher {
         for raw in app["versions"] as? [[String: Any]] ?? [] {
             guard let version = raw["version"] as? String,
                   VersionCompare.isVersionLike(version),
-                  let download = (raw["downloadURL"] as? String).flatMap { URL(string: $0, relativeTo: base)?.absoluteURL }
+                  let download = (raw["downloadURL"] as? String).flatMap({ URL(string: $0, relativeTo: base)?.absoluteURL })
             else { continue }
             versions.append(SourceVersion(
                 version: version,
@@ -269,7 +269,7 @@ enum SourceFetcher {
         if versions.isEmpty,
            let version = app["version"] as? String,
            VersionCompare.isVersionLike(version),
-           let download = (app["downloadURL"] as? String).flatMap { URL(string: $0, relativeTo: base)?.absoluteURL } {
+           let download = (app["downloadURL"] as? String).flatMap({ URL(string: $0, relativeTo: base)?.absoluteURL }) {
             versions.append(SourceVersion(
                 version: version,
                 build: app["buildVersion"] as? String,
