@@ -543,6 +543,7 @@ final class UpdateCoordinator {
 
 struct UpdatesView: View {
     @ObservedObject private var state = UpdateState.shared
+    @State private var expandedID: String?
 
     var body: some View {
         NavigationStack {
@@ -644,7 +645,20 @@ struct UpdatesView: View {
                 updateButton(update)
             }
 
-            // Full update details, always visible.
+            Button {
+                withAnimation {
+                    expandedID = expandedID == update.id ? nil : update.id
+                }
+            } label: {
+                Label(expandedID == update.id ? "收起详情" : "查看详情",
+                      systemImage: expandedID == update.id
+                        ? "chevron.up" : "chevron.down")
+                    .font(.subheadline)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+
+            if expandedID == update.id {
             if let subtitle = update.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.subheadline)
@@ -664,7 +678,7 @@ struct UpdatesView: View {
             HStack(spacing: 16) {
                 if let detailURL = update.detailURL {
                     Link(destination: detailURL) {
-                        Label("查看详情", systemImage: "safari")
+                        Label("详情链接", systemImage: "safari")
                     }
                 }
                 Link(destination: update.latest.downloadURL) {
@@ -672,6 +686,7 @@ struct UpdatesView: View {
                 }
             }
             .font(.subheadline)
+            }
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .trailing) {
