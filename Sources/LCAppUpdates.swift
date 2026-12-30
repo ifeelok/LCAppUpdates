@@ -47,9 +47,31 @@ enum VersionCompare {
     /// Some sources put a commit hash (40 hex chars) in the version
     /// field instead of a version number. Those cannot be compared
     /// meaningfully and always look "newer", so they are ignored.
+    /// Everything else that looks like a version is accepted:
+    /// 1.2.3, 1.0, 2026.12.30, 1.0-beta1, 1.0b1, 3, 20261230.
     static func isVersionLike(_ version: String) -> Bool {
-        let text = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"^[vV]?\d+(\.\d+)+([-.+][0-9A-Za-z.-]+)?$"#
+        var text = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (text.hasPrefix("v") || text.hasPrefix("V")),
+           text.dropFirst().first?.isNumber == true {
+            text = String(text.dropFirst())
+        }
+        guard text.first?.isNumber == true,
+              text.allSatisfy({ $0.isLetter || $0.isNumber || ".-_+".contains($0) })
+        else { return false }
+        // A lone hex string with letters is a hash, not a version:
+        // ff3aa2a66a032d2e7e26528b16dde3ed03d8a2a9, deadbeef1234.
+        let isHex = text.allSatisfy { $0.isHexDigit }
+        if isHex, text.contains(where: { $0.isLetter }), text.count >= 7 {
+            return false
+        }
+        if text.contains(".") {
+            // First segment must be numeric: 1.0b1, 2026.12.30, 1.0-rc.2
+            let first = text.split(separator: ".").first ?? ""
+            return !first.isEmpty && first.allSatisfy { $0.isNumber }
+        }
+        // Single segment: pure number (3, 20261230) or number with a
+        // short suffix (1b, 2rc1). Longer letter mixes are hashes/ids.
+        let pattern = #"^\d+([a-zA-Z]{1,3}\d*)?$"#
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
