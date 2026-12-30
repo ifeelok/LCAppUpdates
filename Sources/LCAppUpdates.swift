@@ -31,6 +31,8 @@ struct SourceVersion: Hashable {
     var downloadURL: URL
     var notes: String?
     var date: String?
+    var size: Int64?
+    var minOSVersion: String?
 }
 
 struct AppUpdate: Identifiable, Hashable {
@@ -38,6 +40,10 @@ struct AppUpdate: Identifiable, Hashable {
     var latest: SourceVersion
     var sourceName: String
     var iconURL: URL?
+    var developerName: String?
+    var subtitle: String?
+    var appDescription: String?
+    var detailURL: URL?
     var id: String { installed.bundleID }
 }
 
@@ -197,6 +203,10 @@ struct SourceApp {
     var name: String
     var iconURL: URL?
     var latest: SourceVersion
+    var developerName: String?
+    var subtitle: String?
+    var appDescription: String?
+    var detailURL: URL?
 }
 
 enum SourceFetcher {
@@ -212,11 +222,18 @@ enum SourceFetcher {
         for rawApp in root["apps"] as? [[String: Any]] ?? [] {
             guard let bundleID = rawApp["bundleIdentifier"] as? String,
                   let latest = latestVersion(of: rawApp) else { continue }
+            let detail = ["website", "url", "homepage", "detailURL"]
+                .compactMap { (rawApp[$0] as? String).flatMap(URL.init(string:)) }
+                .first ?? url
             apps.append(SourceApp(
                 bundleID: bundleID,
                 name: rawApp["name"] as? String ?? bundleID,
                 iconURL: (rawApp["iconURL"] as? String).flatMap(URL.init(string:)),
-                latest: latest))
+                latest: latest,
+                developerName: rawApp["developerName"] as? String,
+                subtitle: rawApp["subtitle"] as? String,
+                appDescription: rawApp["localizedDescription"] as? String,
+                detailURL: detail))
         }
         return (sourceName, apps)
     }
@@ -233,7 +250,9 @@ enum SourceFetcher {
                 build: raw["buildVersion"] as? String,
                 downloadURL: download,
                 notes: raw["localizedDescription"] as? String,
-                date: raw["date"] as? String))
+                date: raw["date"] as? String,
+                size: (raw["size"] as? NSNumber)?.int64Value,
+                minOSVersion: raw["minOSVersion"] as? String))
         }
         if versions.isEmpty,
            let version = app["version"] as? String,
@@ -244,7 +263,9 @@ enum SourceFetcher {
                 build: app["buildVersion"] as? String,
                 downloadURL: download,
                 notes: app["versionDescription"] as? String,
-                date: app["versionDate"] as? String))
+                date: app["versionDate"] as? String,
+                size: (app["size"] as? NSNumber)?.int64Value,
+                minOSVersion: app["minOSVersion"] as? String))
         }
         // Sources list newest first, but do not trust the order.
         return versions.max {
@@ -320,7 +341,9 @@ final class UpdateState: ObservableObject {
                           ignored[app.bundleID] != app.latest.version else { continue }
                     let candidate = AppUpdate(
                         installed: local, latest: app.latest,
-                        sourceName: sourceName, iconURL: app.iconURL)
+                        sourceName: sourceName, iconURL: app.iconURL,
+                        developerName: app.developerName, subtitle: app.subtitle,
+                        appDescription: app.appDescription, detailURL: app.detailURL)
                     if let existing = best[app.bundleID],
                        VersionCompare.compare(existing.latest.version, app.latest.version)
                         != .orderedAscending { continue }
@@ -520,7 +543,6 @@ final class UpdateCoordinator {
 
 struct UpdatesView: View {
     @ObservedObject private var state = UpdateState.shared
-    @State private var expandedID: String?
 
     var body: some View {
         NavigationStack {
@@ -622,22 +644,61 @@ struct UpdatesView: View {
                 updateButton(update)
             }
 
+            // Full update details, always visible.
+            if let subtitle = update.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             if let notes = update.latest.notes, !notes.isEmpty {
-                Button(expandedID == update.id ? "收起更新说明" : "更新说明") {
-                    expandedID = expandedID == update.id ? nil : update.id
+                Text(notes)
+                    .font(.subheadline)
+            } else if let description = update.appDescription, !description.isEmpty {
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Text(detailLine(update))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                if let detailURL = update.detailURL {
+                    Link(destination: detailURL) {
+                        Label("查看详情", systemImage: "safari")
+                    }
                 }
-                .font(.subheadline)
-                if expandedID == update.id {
-                    Text(notes)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                Link(destination: update.latest.downloadURL) {
+                    Label("下载地址", systemImage: "link")
                 }
             }
+            .font(.subheadline)
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .trailing) {
             Button("忽略此版本", role: .destructive) { state.ignore(update) }
         }
+    }
+
+    private func detailLine(_ update: AppUpdate) -> String {
+        var parts: [String] = []
+        if let developer = update.developerName, !developer.isEmpty {
+            parts.append(developer)
+        }
+        if let build = update.latest.build, !build.isEmpty {
+            parts.append("Build \(build)")
+        }
+        if let date = update.latest.date, !date.isEmpty {
+            parts.append(String(date.prefix(10)))
+        }
+        if let size = update.latest.size, size > 0 {
+            parts.append(ByteCountFormatter.string(
+                fromByteCount: size, countStyle: .file))
+        }
+        if let minOS = update.latest.minOSVersion, !minOS.isEmpty {
+            parts.append("iOS \(minOS)+")
+        }
+        parts.append(update.installed.bundleID)
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
