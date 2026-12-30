@@ -44,7 +44,17 @@ struct AppUpdate: Identifiable, Hashable {
 // MARK: - Version comparison
 
 enum VersionCompare {
+    /// Some sources put a commit hash (40 hex chars) in the version
+    /// field instead of a version number. Those cannot be compared
+    /// meaningfully and always look "newer", so they are ignored.
+    static func isVersionLike(_ version: String) -> Bool {
+        let text = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = #"^[vV]?\d+(\.\d+)+([-.+][0-9A-Za-z.-]+)?$"#
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
     static func isNewer(_ candidate: SourceVersion, than installed: InstalledApp) -> Bool {
+        guard isVersionLike(candidate.version) else { return false }
         guard let current = installed.version, !current.isEmpty else { return false }
         let byVersion = compare(current, candidate.version)
         if byVersion != .orderedSame { return byVersion == .orderedAscending }
@@ -193,6 +203,7 @@ enum SourceFetcher {
         var versions: [SourceVersion] = []
         for raw in app["versions"] as? [[String: Any]] ?? [] {
             guard let version = raw["version"] as? String,
+                  VersionCompare.isVersionLike(version),
                   let download = (raw["downloadURL"] as? String).flatMap(URL.init(string:))
             else { continue }
             versions.append(SourceVersion(
@@ -204,6 +215,7 @@ enum SourceFetcher {
         }
         if versions.isEmpty,
            let version = app["version"] as? String,
+           VersionCompare.isVersionLike(version),
            let download = (app["downloadURL"] as? String).flatMap(URL.init(string:)) {
             versions.append(SourceVersion(
                 version: version,
