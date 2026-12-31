@@ -87,9 +87,13 @@ enum VersionCompare {
         guard let current = installed.version, !current.isEmpty else { return false }
         let byVersion = compare(current, candidate.version)
         if byVersion != .orderedSame { return byVersion == .orderedAscending }
-        // Same marketing version: a higher build still counts as an update.
-        guard let newBuild = candidate.build, let oldBuild = installed.build else { return false }
-        return compare(oldBuild, newBuild) == .orderedAscending
+        // Same marketing version: only trust build numbers when both
+        // sides are plain integers (sources often put dates/hashes in
+        // buildVersion, which made updated apps look pending forever).
+        guard let newBuild = candidate.build, let oldBuild = installed.build,
+              let newNumber = Int(newBuild), let oldNumber = Int(oldBuild)
+        else { return false }
+        return oldNumber < newNumber
     }
 
     static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
@@ -389,6 +393,29 @@ final class UpdateState: ObservableObject {
 
     private init() {}
 
+    /// Drop updates whose installed version already caught up
+    /// (e.g. just updated through LC's install flow). Local only,
+    /// no network, safe to run on every foreground.
+    func pruneInstalled() {
+        guard !updates.isEmpty else { return }
+        let installed = LCDiscovery.officialInstalledApps()
+            ?? LCDiscovery.scannedInstalledApps()
+        let byID = Dictionary(installed.map { ($0.bundleID, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        let before = updates.count
+        updates = updates.compactMap { update in
+            guard let local = byID[update.id] else { return nil }
+            guard VersionCompare.isNewer(update.latest, than: local)
+            else { return nil }
+            var refreshed = update
+            refreshed.installed = local
+            return refreshed
+        }
+        if updates.count != before {
+            UpdateCoordinator.shared.applyBadge(updates.count)
+        }
+    }
+
     func checkIfStale(minInterval: TimeInterval = 30 * 60) async {
         if let lastChecked, Date().timeIntervalSince(lastChecked) < minInterval,
            !updates.isEmpty || sourceCount > 0 { return }
@@ -610,7 +637,10 @@ final class UpdateCoordinator {
         NotificationCenter.default.addObserver(
             forName: UIScene.didActivateNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in await UpdateState.shared.checkIfStale() }
+            Task { @MainActor in
+                UpdateState.shared.pruneInstalled()
+                await UpdateState.shared.checkIfStale()
+            }
         }
         NotificationCenter.default.addObserver(
             forName: Notification.Name("LCUIAppListDidChangeNotification"),
@@ -640,7 +670,7 @@ final class UpdateCoordinator {
     }
 }
 
-let lcAppUpdatesVersion = "0.1.7"
+let lcAppUpdatesVersion = "0.1.8"
 
 @_silgen_name("LCAppUpdatesOwnPath")
 func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
