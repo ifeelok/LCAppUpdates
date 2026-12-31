@@ -49,3 +49,11 @@ static void LCAppUpdatesConstructor(void) {
         LCAppUpdatesStart();
     });
 }
+
+const char *LCAppUpdatesOwnPath(void) {
+    Dl_info info;
+    if (dladdr((const void *)&LCAppUpdatesOwnPath, &info) && info.dli_fname) {
+        return info.dli_fname;
+    }
+    return NULL;
+}
