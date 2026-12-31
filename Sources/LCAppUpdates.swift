@@ -44,6 +44,7 @@ struct AppUpdate: Identifiable, Hashable {
     var subtitle: String?
     var appDescription: String?
     var detailURL: URL?
+    var screenshots: [URL]?
     var id: String { installed.bundleID }
 }
 
@@ -207,6 +208,7 @@ struct SourceApp {
     var subtitle: String?
     var appDescription: String?
     var detailURL: URL?
+    var screenshots: [URL]?
 }
 
 enum SourceFetcher {
@@ -245,9 +247,25 @@ enum SourceFetcher {
                 developerName: rawApp["developerName"] as? String,
                 subtitle: rawApp["subtitle"] as? String,
                 appDescription: rawApp["localizedDescription"] as? String,
-                detailURL: detail))
+                detailURL: detail,
+                screenshots: Self.screenshotURLs(of: rawApp)))
         }
         return (sourceName, apps)
+    }
+
+    private static func screenshotURLs(of app: [String: Any]) -> [URL]? {
+        var urls: [URL] = []
+        for key in ["screenshotURLs", "screenshots"] {
+            for item in app[key] as? [Any] ?? [] {
+                let string = (item as? String)
+                    ?? (item as? [String: Any])?["imageURL"] as? String
+                    ?? (item as? [String: Any])?["url"] as? String
+                if let string, let url = URL(string: string) {
+                    urls.append(url)
+                }
+            }
+        }
+        return urls.isEmpty ? nil : urls
     }
 
     private static func latestVersion(of app: [String: Any], base: URL) -> SourceVersion? {
@@ -413,7 +431,8 @@ final class UpdateState: ObservableObject {
                         installed: local, latest: app.latest,
                         sourceName: sourceName, iconURL: app.iconURL,
                         developerName: app.developerName, subtitle: app.subtitle,
-                        appDescription: app.appDescription, detailURL: app.detailURL)
+                        appDescription: app.appDescription, detailURL: app.detailURL,
+                        screenshots: app.screenshots)
                     if let existing = best[app.bundleID],
                        VersionCompare.compare(existing.latest.version, app.latest.version)
                         != .orderedAscending { continue }
@@ -441,6 +460,18 @@ final class UpdateState: ObservableObject {
 
     func clearIgnored() {
         ignored = [:]
+        Task { await check() }
+    }
+
+    var ignoredList: [(bundleID: String, version: String)] {
+        ignored.sorted { $0.key < $1.key }
+            .map { (bundleID: $0.key, version: $0.value) }
+    }
+
+    func unignore(_ bundleID: String) {
+        var dict = ignored
+        dict[bundleID] = nil
+        ignored = dict
         Task { await check() }
     }
 
@@ -609,7 +640,7 @@ final class UpdateCoordinator {
     }
 }
 
-let lcAppUpdatesVersion = "0.1.6"
+let lcAppUpdatesVersion = "0.1.7"
 
 @_silgen_name("LCAppUpdatesOwnPath")
 func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
@@ -619,6 +650,7 @@ func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
 struct UpdatesView: View {
     @ObservedObject private var state = UpdateState.shared
     @State private var detailItem: AppUpdate?
+    @State private var showIgnored = false
 
     var body: some View {
         NavigationStack {
@@ -662,20 +694,27 @@ struct UpdatesView: View {
                         ForEach(state.updates) { update in
                             card(update)
                         }
-                        footerText
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 4)
                         Button {
                             Task { await state.checkPluginUpdate(manual: true) }
                         } label: {
-                            Text("LCAppUpdates v\(lcAppUpdatesVersion) · 点按检查插件更新")
+                            Text(footerLine)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                        if !state.ignoredList.isEmpty {
+                            Button {
+                                showIgnored = true
+                            } label: {
+                                Text("已忽略 \(state.ignoredList.count) 个版本")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 .padding(16)
@@ -709,6 +748,41 @@ struct UpdatesView: View {
             .sheet(item: $detailItem) { update in
                 detailView(update)
             }
+            .sheet(isPresented: $showIgnored) {
+                NavigationStack {
+                    List {
+                        ForEach(state.ignoredList, id: \.bundleID) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.bundleID).font(.subheadline)
+                                    Text("忽略版本 \(item.version)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("恢复") {
+                                    state.unignore(item.bundleID)
+                                    if state.ignoredList.count <= 1 {
+                                        showIgnored = false
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                            }
+                        }
+                        if state.ignoredList.count > 1 {
+                            Button("全部恢复", role: .destructive) {
+                                state.clearIgnored()
+                                showIgnored = false
+                            }
+                        }
+                    }
+                    .navigationTitle("已忽略")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .alert("提示", isPresented: Binding(
                 get: { state.message != nil },
                 set: { if !$0 { state.message = nil } }
@@ -736,16 +810,13 @@ struct UpdatesView: View {
         .padding(.vertical, 48)
     }
 
-    private var footerText: some View {
+    private var footerLine: String {
         var parts: [String] = []
         if let last = state.lastChecked {
             parts.append("上次检查 \(last.formatted(date: .omitted, time: .shortened))")
         }
-        parts.append("已安装 \(state.installedCount) 个应用 · \(state.sourceCount) 个源")
-        if !state.failedSources.isEmpty {
-            parts.append("\(state.failedSources.count) 个源拉取失败")
-        }
-        return Text(parts.joined(separator: " · "))
+        parts.append("LCAppUpdates v\(lcAppUpdatesVersion)")
+        return parts.joined(separator: " · ")
     }
 
     private func pill(_ text: String, color: Color) -> some View {
@@ -849,14 +920,30 @@ struct UpdatesView: View {
                     }
 
                     if let notes = update.latest.notes, !notes.isEmpty {
-                        section("更新说明") { Text(notes).font(.subheadline) }
+                        section("更新说明") { MarkdownView(text: notes) }
                     }
                     if let description = update.appDescription,
                        !description.isEmpty {
-                        section("简介") {
-                            Text(description)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                        section("简介") { MarkdownView(text: description) }
+                    }
+
+                    if let shots = update.screenshots, !shots.isEmpty {
+                        section("截图") {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(shots, id: \.self) { shot in
+                                        AsyncImage(url: shot) { image in
+                                            image.resizable().scaledToFit()
+                                        } placeholder: {
+                                            RoundedRectangle(cornerRadius: 12)
+                                                .fill(Color.secondary.opacity(0.1))
+                                                .frame(width: 150, height: 320)
+                                        }
+                                        .frame(height: 320)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -998,5 +1085,173 @@ struct UpdatesView: View {
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
         }
+    }
+}
+
+// MARK: - Lightweight Markdown rendering (with images)
+
+struct MarkdownView: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+    }
+
+    private enum Block {
+        case heading(String, Int)
+        case paragraph(String)
+        case bullet(String)
+        case numbered(String, String)
+        case quote(String)
+        case code(String)
+        case divider
+        case image(URL)
+    }
+
+    private var blocks: [Block] {
+        var result: [Block] = []
+        var paragraph: [String] = []
+        var codeLines: [String]?
+        func flush() {
+            if !paragraph.isEmpty {
+                result.append(.paragraph(paragraph.joined(separator: " ")))
+                paragraph = []
+            }
+        }
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if let lines = codeLines {
+                    result.append(.code(lines.joined(separator: "\n")))
+                    codeLines = nil
+                } else {
+                    flush()
+                    codeLines = []
+                }
+                continue
+            }
+            if codeLines != nil {
+                codeLines?.append(rawLine)
+                continue
+            }
+            if line.isEmpty { flush(); continue }
+            if line.hasPrefix("!["),
+               let open = line.range(of: "]("),
+               line.hasSuffix(")"),
+               let url = URL(string: String(
+                   line[open.upperBound..<line.index(before: line.endIndex)])) {
+                flush(); result.append(.image(url)); continue
+            }
+            if line == "---" || line == "***" || line == "___" {
+                flush(); result.append(.divider); continue
+            }
+            if line.hasPrefix("#") {
+                flush()
+                let level = line.prefix(while: { $0 == "#" }).count
+                let title = line.dropFirst(level)
+                    .trimmingCharacters(in: .whitespaces)
+                result.append(.heading(title, min(level, 3)))
+                continue
+            }
+            if line.hasPrefix("> ") || line == ">" {
+                flush()
+                result.append(.quote(String(line.dropFirst(1))
+                    .trimmingCharacters(in: .whitespaces)))
+                continue
+            }
+            if line.hasPrefix("- ") || line.hasPrefix("* ")
+                || line.hasPrefix("+ ") {
+                flush()
+                result.append(.bullet(String(line.dropFirst(2))))
+                continue
+            }
+            if let dot = line.firstIndex(of: "."),
+               line[..<dot].allSatisfy(\.isNumber),
+               !line[..<dot].isEmpty,
+               line[line.index(after: dot)...].hasPrefix(" ") {
+                flush()
+                result.append(.numbered(
+                    String(line[..<dot]),
+                    String(line[line.index(dot, offsetBy: 2)...])))
+                continue
+            }
+            // Table rows and anything else: plain paragraph text.
+            paragraph.append(line)
+        }
+        if let lines = codeLines {
+            result.append(.code(lines.joined(separator: "\n")))
+        }
+        flush()
+        return result
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case .heading(let title, let level):
+            inline(title)
+                .font(level == 1 ? .title3.weight(.bold)
+                      : level == 2 ? .headline
+                      : .subheadline.weight(.semibold))
+                .padding(.top, 4)
+        case .paragraph(let body):
+            inline(body).font(.subheadline).foregroundStyle(.secondary)
+        case .bullet(let body):
+            HStack(alignment: .top, spacing: 8) {
+                Text("•").foregroundStyle(.secondary)
+                inline(body).font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        case .numbered(let number, let body):
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(number).").foregroundStyle(.secondary)
+                inline(body).font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        case .quote(let body):
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.secondary.opacity(0.4))
+                    .frame(width: 3)
+                inline(body).font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        case .code(let body):
+            Text(body)
+                .font(.system(.caption, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.secondary.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 8))
+        case .divider:
+            Divider()
+        case .image(let url):
+            AsyncImage(url: url) { image in
+                image.resizable().scaledToFit()
+            } placeholder: {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.secondary.opacity(0.1))
+                    .frame(height: 160)
+                    .overlay(ProgressView())
+            }
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    /// Inline formatting (bold, italic, links, code) via the
+    /// system Markdown parser; falls back to plain text.
+    private func inline(_ string: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: string,
+            options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return Text(attributed)
+        }
+        return Text(string)
     }
 }
