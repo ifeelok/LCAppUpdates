@@ -453,7 +453,8 @@ final class UpdateState: ObservableObject {
                 for app in apps {
                     guard let local = installedByID[app.bundleID],
                           VersionCompare.isNewer(app.latest, than: local),
-                          ignored[app.bundleID] != app.latest.version else { continue }
+                          !isIgnored(app.bundleID, version: app.latest.version)
+                    else { continue }
                     let candidate = AppUpdate(
                         installed: local, latest: app.latest,
                         sourceName: sourceName, iconURL: app.iconURL,
@@ -475,6 +476,15 @@ final class UpdateState: ObservableObject {
         failedSources = failed
         lastChecked = Date()
         UpdateCoordinator.shared.applyBadge(updates.count)
+    }
+
+    /// Ignored versions match by normalized comparison, not raw
+    /// string: sources disagree on "v2.0.6" vs "2.0.6" vs "2.0.6.0",
+    /// which made ignored updates reappear after restart.
+    private func isIgnored(_ bundleID: String, version: String) -> Bool {
+        guard let ignoredVersion = ignored[bundleID] else { return false }
+        return VersionCompare.compare(ignoredVersion, version)
+            != .orderedAscending
     }
 
     func ignore(_ update: AppUpdate) {
@@ -675,7 +685,7 @@ final class UpdateCoordinator {
     }
 }
 
-let lcAppUpdatesVersion = "0.1.9"
+let lcAppUpdatesVersion = "0.1.10"
 
 @_silgen_name("LCAppUpdatesOwnPath")
 func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
