@@ -546,8 +546,13 @@ final class UpdateState: ObservableObject {
                 Task { @MainActor in self?.downloadProgress = progress }
             }
             handOffToInstaller(fileURL)
-            // The install prompt is LiveContainer's; refresh after it settles.
+            // Download is done: clear progress immediately instead of
+            // sitting at 100% while the install prompt and the
+            // follow-up source check run.
+            downloadingID = nil
+            downloadProgress = 0
             try? await Task.sleep(nanoseconds: 3_000_000_000)
+            pruneInstalled()
             await check()
         } catch {
             message = "\(update.installed.name)：\(error.localizedDescription)"
@@ -670,7 +675,7 @@ final class UpdateCoordinator {
     }
 }
 
-let lcAppUpdatesVersion = "0.1.8"
+let lcAppUpdatesVersion = "0.1.9"
 
 @_silgen_name("LCAppUpdatesOwnPath")
 func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
