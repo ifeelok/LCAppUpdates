@@ -304,6 +304,64 @@ final class UpdateState: ObservableObject {
     @Published var downloadProgress: Double = 0
     @Published var queuedIDs: [String] = []
     @Published var message: String?
+    @Published var latestPluginVersion: String?
+    @Published var pluginUpdateURL: URL?
+    @Published var updatingPlugin = false
+    private var didAutoCheckPlugin = false
+
+    func checkPluginUpdate(manual: Bool = false) async {
+        if !manual {
+            guard !didAutoCheckPlugin else { return }
+            didAutoCheckPlugin = true
+        }
+        // releases/latest redirect: no GitHub API rate limit.
+        guard let url = URL(string:
+            "https://github.com/ifeelok/LCAppUpdates/releases/latest")
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        guard let (_, response) = try? await URLSession.shared
+                .data(for: request),
+              let finalURL = response.url,
+              let tag = finalURL.pathComponents.last,
+              tag.hasPrefix("v") else {
+            if manual { message = "检查更新失败，请稍后再试" }
+            return
+        }
+        let version = String(tag.dropFirst())
+        guard VersionCompare.compare(version, lcAppUpdatesVersion)
+                == .orderedDescending else {
+            if manual { message = "已是最新版 v\(lcAppUpdatesVersion)" }
+            return
+        }
+        latestPluginVersion = version
+        pluginUpdateURL = URL(string:
+            "https://github.com/ifeelok/LCAppUpdates/releases/download/"
+            + "\(tag)/LCAppUpdates.dylib")
+        if manual {
+            message = "发现新版 v\(version)，点顶部横幅更新"
+        }
+    }
+
+    func updatePlugin() {
+        guard let pluginUpdateURL, !updatingPlugin else { return }
+        updatingPlugin = true
+        Task {
+            defer { updatingPlugin = false }
+            do {
+                let (file, _) = try await URLSession.shared
+                    .download(from: pluginUpdateURL)
+                let data = try Data(contentsOf: file)
+                let ownPath = String(cString: lcAppUpdatesOwnPath())
+                try data.write(to: URL(fileURLWithPath: ownPath),
+                               options: .atomic)
+                latestPluginVersion = nil
+                message = "已更新到最新版。请在插件管理里重新签名 LCAppUpdates，然后彻底退出并重开 LiveContainer 生效。"
+            } catch {
+                message = "插件更新失败：\(error.localizedDescription)"
+            }
+        }
+    }
 
     private var ignored: [String: String] {
         get { UserDefaults.standard.dictionary(forKey: "LCAppUpdates.ignored")
@@ -551,40 +609,78 @@ final class UpdateCoordinator {
     }
 }
 
+let lcAppUpdatesVersion = "0.1.6"
+
+@_silgen_name("LCAppUpdatesOwnPath")
+func lcAppUpdatesOwnPath() -> UnsafePointer<CChar>
+
 // MARK: - UI
 
 struct UpdatesView: View {
     @ObservedObject private var state = UpdateState.shared
-    @State private var expandedID: String?
+    @State private var detailItem: AppUpdate?
 
     var body: some View {
         NavigationStack {
-            List {
-                if state.sourceCount == 0 && !state.isChecking {
-                    Section {
-                        Label("还没有添加源。在 LiveContainer 的「源」里添加 AltStore 源后，这里会自动检查已安装应用的更新。",
-                              systemImage: "books.vertical")
-                            .foregroundStyle(.secondary)
-                    }
-                } else if state.updates.isEmpty && !state.isChecking {
-                    Section {
-                        Label("所有应用都是最新版", systemImage: "checkmark.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !state.updates.isEmpty {
-                    Section {
-                        ForEach(state.updates) { update in
-                            row(update)
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if let version = state.latestPluginVersion {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text("插件有新版 v\(version)")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button(state.updatingPlugin ? "更新中…" : "更新插件") {
+                                state.updatePlugin()
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .disabled(state.updatingPlugin)
                         }
-                    } header: {
-                        Text("\(state.updates.count) 个可用更新")
-                    } footer: {
+                        .padding(12)
+                        .background(Color.blue.opacity(0.15),
+                                    in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.blue)
+                    }
+                    if state.sourceCount == 0 && !state.isChecking {
+                        emptyState(
+                            icon: "books.vertical",
+                            title: "还没有添加源",
+                            text: "在 LiveContainer 的「源」里添加 AltStore 源后，这里会自动检查已安装应用的更新。")
+                    } else if state.updates.isEmpty && !state.isChecking {
+                        emptyState(
+                            icon: "checkmark.circle.fill",
+                            title: "所有应用都是最新版",
+                            text: "有新版本时会出现在这里。")
+                    }
+
+                    if !state.updates.isEmpty {
+                        HStack {
+                            Text("\(state.updates.count) 个可用更新")
+                                .font(.headline)
+                            Spacer()
+                        }
+                        ForEach(state.updates) { update in
+                            card(update)
+                        }
                         footerText
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                        Button {
+                            Task { await state.checkPluginUpdate(manual: true) }
+                        } label: {
+                            Text("LCAppUpdates v\(lcAppUpdatesVersion) · 点按检查插件更新")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .padding(16)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("更新")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -609,6 +705,10 @@ struct UpdatesView: View {
                 }
             }
             .refreshable { await state.check() }
+            .task { await state.checkPluginUpdate() }
+            .sheet(item: $detailItem) { update in
+                detailView(update)
+            }
             .alert("提示", isPresented: Binding(
                 get: { state.message != nil },
                 set: { if !$0 { state.message = nil } }
@@ -618,6 +718,22 @@ struct UpdatesView: View {
                 Text(state.message ?? "")
             }
         }
+    }
+
+    private func emptyState(icon: String, title: String, text: String)
+        -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 44))
+                .foregroundStyle(.tint)
+            Text(title).font(.headline)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
     }
 
     private var footerText: some View {
@@ -632,77 +748,210 @@ struct UpdatesView: View {
         return Text(parts.joined(separator: " · "))
     }
 
+    private func pill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+
     @ViewBuilder
-    private func row(_ update: AppUpdate) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func card(_ update: AppUpdate) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 AsyncImage(url: update.iconURL) { image in
                     image.resizable().scaledToFit()
                 } placeholder: {
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: 12)
                         .fill(Color.secondary.opacity(0.15))
-                        .overlay(Image(systemName: "app").foregroundStyle(.secondary))
+                        .overlay(Image(systemName: "app")
+                            .foregroundStyle(.secondary))
                 }
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(update.installed.name).font(.headline)
-                    Text("\(update.installed.version ?? "?") → \(update.latest.version) · \(update.sourceName)")
-                        .font(.subheadline)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(update.installed.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        pill(update.installed.version ?? "?", color: .secondary)
+                        Image(systemName: "arrow.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        pill(update.latest.version, color: .blue)
+                    }
+                    Text(update.sourceName)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
                 Spacer()
                 updateButton(update)
             }
 
-            Button {
-                withAnimation {
-                    expandedID = expandedID == update.id ? nil : update.id
-                }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 18))
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .onTapGesture { detailItem = update }
+        .contextMenu {
+            Button(role: .destructive) {
+                state.ignore(update)
             } label: {
-                Label(expandedID == update.id ? "收起详情" : "查看详情",
-                      systemImage: expandedID == update.id
-                        ? "chevron.up" : "chevron.down")
-                    .font(.subheadline)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-
-            if expandedID == update.id {
-            if let subtitle = update.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            if let notes = update.latest.notes, !notes.isEmpty {
-                Text(notes)
-                    .font(.subheadline)
-            } else if let description = update.appDescription, !description.isEmpty {
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Text(detailLine(update))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 16) {
-                if let detailURL = update.detailURL {
-                    Link(destination: detailURL) {
-                        Label("详情链接", systemImage: "safari")
-                    }
-                }
-                Link(destination: update.latest.downloadURL) {
-                    Label("下载地址", systemImage: "link")
-                }
-            }
-            .font(.subheadline)
+                Label("忽略此版本", systemImage: "eye.slash")
             }
         }
-        .padding(.vertical, 4)
-        .swipeActions(edge: .trailing) {
-            Button("忽略此版本", role: .destructive) { state.ignore(update) }
+    }
+
+    @ViewBuilder
+    private func detailView(_ update: AppUpdate) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 14) {
+                        AsyncImage(url: update.iconURL) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            RoundedRectangle(cornerRadius: 18)
+                                .fill(Color.secondary.opacity(0.15))
+                                .overlay(Image(systemName: "app")
+                                    .foregroundStyle(.secondary))
+                        }
+                        .frame(width: 76, height: 76)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(update.installed.name)
+                                .font(.title3.weight(.bold))
+                            HStack(spacing: 6) {
+                                pill(update.installed.version ?? "?",
+                                     color: .secondary)
+                                Image(systemName: "arrow.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                pill(update.latest.version, color: .blue)
+                            }
+                            Text(update.sourceName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+
+                    if let subtitle = update.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let notes = update.latest.notes, !notes.isEmpty {
+                        section("更新说明") { Text(notes).font(.subheadline) }
+                    }
+                    if let description = update.appDescription,
+                       !description.isEmpty {
+                        section("简介") {
+                            Text(description)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    section("信息") {
+                        VStack(spacing: 8) {
+                            infoRow("开发者", update.developerName)
+                            infoRow("Build", update.latest.build)
+                            infoRow("发布日期",
+                                    update.latest.date.map { String($0.prefix(10)) })
+                            infoRow("大小", update.latest.size.flatMap {
+                                $0 > 0 ? ByteCountFormatter.string(
+                                    fromByteCount: $0, countStyle: .file) : nil
+                            })
+                            infoRow("最低系统",
+                                    update.latest.minOSVersion.map { "iOS \($0)+" })
+                            infoRow("Bundle ID", update.installed.bundleID)
+                        }
+                    }
+
+                    HStack(spacing: 16) {
+                        if let detailURL = update.detailURL {
+                            Link(destination: detailURL) {
+                                Label("详情链接", systemImage: "safari")
+                            }
+                        }
+                        Link(destination: update.latest.downloadURL) {
+                            Label("下载地址", systemImage: "link")
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            state.ignore(update)
+                            detailItem = nil
+                        } label: {
+                            Label("忽略此版本", systemImage: "eye.slash")
+                        }
+                    }
+                    .font(.subheadline)
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("更新详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                Group {
+                    if state.downloadingID == update.id {
+                        ProgressView(value: state.downloadProgress) {
+                            Text("下载中 \(Int(state.downloadProgress * 100))%")
+                                .font(.subheadline)
+                        }
+                    } else if state.queuedIDs.contains(update.id) {
+                        Text("排队中…").font(.headline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button {
+                            state.update(update)
+                        } label: {
+                            Text("更新到 \(update.latest.version)")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func section<Content: View>(
+        _ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder
+    private func infoRow(_ label: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            HStack {
+                Text(label).foregroundStyle(.secondary)
+                Spacer()
+                Text(value).multilineTextAlignment(.trailing)
+            }
+            .font(.subheadline)
         }
     }
 
@@ -738,10 +987,12 @@ struct UpdatesView: View {
                     .stroke(Color.accentColor,
                             style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                Text("\(Int(state.downloadProgress * 100))%")
+                    .font(.caption2.weight(.semibold))
             }
-            .frame(width: 30, height: 30)
+            .frame(width: 38, height: 38)
         } else if state.queuedIDs.contains(update.id) {
-            Text("排队中").font(.subheadline).foregroundStyle(.secondary)
+            pill("排队中", color: .orange)
         } else {
             Button("更新") { state.update(update) }
                 .buttonStyle(.borderedProminent)
